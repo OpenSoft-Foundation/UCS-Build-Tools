@@ -1,0 +1,11 @@
+{
+  "id": "ucshell",
+  "name": "UCShell",
+  "description": "UCShell shell and filesystem repository",
+  "env": "UCSHELL_DIR",
+  "make_var": "UCSHELL_DIR",
+  "primary": false,
+  "required": true,
+  "candidates": ["UCShell"],
+  "order": 30
+}

@@ -1,0 +1,11 @@
+{
+  "id": "moonshine",
+  "name": "moonshine",
+  "description": "Moonshine BIOS bootloader repository",
+  "env": "MOONSHINE_DIR",
+  "make_var": "MOONSHINE_DIR",
+  "primary": false,
+  "required": true,
+  "candidates": ["moonshine"],
+  "order": 20
+}

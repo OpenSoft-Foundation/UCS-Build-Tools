@@ -1,0 +1,13 @@
+{
+  "id": "ucs-kernel",
+  "name": "UCS-kernel",
+  "description": "UCS x86_64 kernel repository (primary image build target)",
+  "env": "UCS_DIR",
+  "make_var": null,
+  "primary": true,
+  "required": true,
+  "candidates": ["UCS-kernel", "UCS"],
+  "aliases": ["ucs"],
+  "order": 10,
+  "image": "ucs.img"
+}

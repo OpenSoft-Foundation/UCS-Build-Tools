@@ -1,0 +1,11 @@
+{
+  "id": "kadaver",
+  "name": "Kadaver",
+  "description": "Kadaver systemd-like jobs system repository",
+  "env": "KADAVAR_DIR",
+  "make_var": "KADAVAR_DIR",
+  "primary": false,
+  "required": true,
+  "candidates": ["Kadaver"],
+  "order": 40
+}

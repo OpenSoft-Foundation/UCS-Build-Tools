@@ -1,0 +1,11 @@
+{
+  "id": "pkgman",
+  "name": "pkgman",
+  "description": "Native UCS package manager module repository",
+  "env": "PKGMAN_DIR",
+  "make_var": "PKGMAN_DIR",
+  "primary": false,
+  "required": false,
+  "candidates": ["pkgman"],
+  "order": 50
+}

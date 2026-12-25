@@ -1,28 +1,86 @@
 #!/usr/bin/env python3
-"""UCS disk image builder TUI.
+"""UCS disk image builder TUI with an extensible module system.
 
-A small curses front-end that lets you pick the UCS project folder, the
-UCShell repo folder, and the Moonshine checkout folder, then runs the
-image build there and shows the result inline.  Arrow keys move, Enter
-selects, 'e' edits a path, 'q' quits.
+Modules are JSON manifests discovered from the bundled ``modules/`` directory
+and any extra directories supplied with ``--modules-dir`` or the
+``UCS_BUILD_MODULES`` environment variable. Every configured module appears
+automatically in the TUI with an editable repository path and its make
+variable is passed to the UCS-kernel image build.
+
+Bundled modules: UCS-kernel (primary build target), moonshine, UCShell,
+Kadaver, and pkgman. Arrow keys move, Enter selects/edits, 'e' edits a path,
+and 'q' quits.
+
+Default paths are discovered relative to this tools repository (sibling
+checkouts), and can be overridden with command-line options or environment
+variables such as UCS_DIR, MOONSHINE_DIR, UCSHELL_DIR, KADAVAR_DIR,
+PKGMAN_DIR, and BUILDS_DIR. Use ``--list-modules`` to inspect the loaded
+module registry without starting the TUI.
 """
 
+from __future__ import annotations
+
+import argparse
 import curses
+from dataclasses import dataclass
 import os
+import shlex
+import signal
 import subprocess
 import sys
-import signal
+from pathlib import Path
 
-DEFAULT_UCS_DIR = "/home/ecjonas/Projects/UCS/UCS"
-DEFAULT_UCSHELL_DIR = "/home/ecjonas/Projects/UCS/UCShell"
-DEFAULT_MOONSHINE_DIR = "/home/ecjonas/Projects/UCS/moonshine"
+try:
+    from .ucs_modules import (
+        ModuleError,
+        WORKSPACE_ROOT,
+        active_module_paths,
+        build_command,
+        load_modules,
+        missing_required_modules,
+        primary_module,
+        resolve_module_paths,
+    )
+except ImportError:
+    from ucs_modules import (
+        ModuleError,
+        WORKSPACE_ROOT,
+        active_module_paths,
+        build_command,
+        load_modules,
+        missing_required_modules,
+        primary_module,
+        resolve_module_paths,
+    )
 
-MENU_BUILD = 0
-MENU_UCS_DIR = 1
-MENU_UCSHELL_DIR = 2
-MENU_MOONSHINE_DIR = 3
-MENU_QUIT = 4
-MENU_COUNT = 5
+
+def _discover(env_name: str, *candidates: Path) -> str:
+    """Use an environment override, else the first existing sibling path."""
+    override = os.environ.get(env_name)
+    if override:
+        return os.path.abspath(os.path.expanduser(override))
+    cwd = Path.cwd()
+    for candidate in candidates:
+        if candidate.is_dir():
+            return str(candidate)
+        cwd_candidate = cwd / candidate.name
+        if cwd_candidate.is_dir():
+            return str(cwd_candidate)
+    return str(candidates[0])
+
+
+DEFAULT_BUILDS_DIR = _discover(
+    "BUILDS_DIR",
+    WORKSPACE_ROOT / "Builds",
+)
+
+
+@dataclass(frozen=True)
+class MenuEntry:
+    kind: str
+    key: str
+    label: str
+
 
 def safe_curs_set(visibility):
     """Some terminals don't support cursor visibility; ignore that."""
@@ -31,6 +89,7 @@ def safe_curs_set(visibility):
     except curses.error:
         pass
 
+
 def get_term_size():
     """Get current terminal size."""
     try:
@@ -38,26 +97,52 @@ def get_term_size():
     except curses.error:
         return 24, 80  # fallback size
 
-def draw_menu(stdscr, sel, ucs_dir, ucshell_dir, moonshine_dir, status):
+
+def menu_entries(modules, paths, builds_dir):
+    entries = [MenuEntry("build", "build", "Build UCS disk image")]
+    for module in modules:
+        role = "primary" if module.primary else (
+            "required" if module.required else "optional"
+        )
+        path = paths.get(module.id, "")
+        missing = "" if os.path.isdir(path) else " [missing]"
+        label = f"{module.name} [{role}] folder: {path}{missing}"
+        entries.append(MenuEntry("module", module.id, label))
+    entries.append(MenuEntry("builds", "builds",
+                             f"Builds folder: {builds_dir}"))
+    entries.append(MenuEntry("quit", "quit", "Quit"))
+    return entries
+
+
+def draw_menu(stdscr, entries, sel, status):
     stdscr.erase()
     h, w = get_term_size()
-    stdscr.addnstr(0, 0, "UCS Disk Image Builder", w - 1, curses.A_BOLD)
-    stdscr.addnstr(1, 0, "up/down: move   enter: select   e: edit   q: quit",
-                   w - 1, curses.A_DIM)
+    width = max(1, w - 1)
+    stdscr.addnstr(0, 0, "UCS Disk Image Builder", width, curses.A_BOLD)
+    stdscr.addnstr(
+        1, 0,
+        "up/down: move   enter: select/edit   e: edit   q: quit",
+        width, curses.A_DIM,
+    )
 
-    labels = [
-        "Build UCS disk image",
-        f"UCS project folder: {ucs_dir}",
-        f"UCShell folder:     {ucshell_dir}",
-        f"Moonshine folder: {moonshine_dir}",
-        "Quit",
-    ]
-    for i in range(MENU_COUNT):
-        marker = "> " if i == sel else "  "
-        attr = curses.A_REVERSE if i == sel else curses.A_NORMAL
-        stdscr.addnstr(3 + i, 0, marker + labels[i], w - 1, attr)
+    start = 3
+    visible_rows = max(1, h - start - 2)
+    offset = 0
+    if sel >= visible_rows:
+        offset = sel - visible_rows + 1
+    if offset > max(0, len(entries) - visible_rows):
+        offset = max(0, len(entries) - visible_rows)
+    for row, index in enumerate(range(offset,
+                                     min(len(entries),
+                                         offset + visible_rows))):
+        entry = entries[index]
+        marker = "> " if index == sel else "  "
+        attr = curses.A_REVERSE if index == sel else curses.A_NORMAL
+        stdscr.addnstr(start + row, 0, marker + entry.label, width, attr)
 
-    stdscr.addnstr(3 + MENU_COUNT + 1, 0, status, w - 1, curses.A_DIM)
+    status_row = min(h - 1, start + min(len(entries), visible_rows) + 1)
+    stdscr.addnstr(status_row, 0, status, width, curses.A_DIM)
+
 
 def edit_path(stdscr, title, current):
     """Simple one-line path editor. Returns the new string or None on Esc."""
@@ -65,13 +150,14 @@ def edit_path(stdscr, title, current):
     safe_curs_set(1)
     stdscr.erase()
     h, w = get_term_size()
-    stdscr.addnstr(0, 0, title, w - 1, curses.A_BOLD)
-    stdscr.addnstr(1, 0, "(enter to accept, esc to cancel)", w - 1, curses.A_DIM)
-    stdscr.addnstr(3, 0, "path: ", w - 1, curses.A_BOLD)
+    width = max(1, w - 1)
+    stdscr.addnstr(0, 0, title, width, curses.A_BOLD)
+    stdscr.addnstr(1, 0, "(enter to accept, esc to cancel)", width, curses.A_DIM)
+    stdscr.addnstr(3, 0, "path: ", width, curses.A_BOLD)
     stdscr.clrtoeol()
 
     buf = current
-    stdscr.addnstr(3, 6, buf, w - 8)
+    stdscr.addnstr(3, 6, buf, max(1, w - 8))
     stdscr.refresh()
 
     while True:
@@ -85,54 +171,65 @@ def edit_path(stdscr, title, current):
         if key in (curses.KEY_BACKSPACE, 127, 8):
             buf = buf[:-1]
         elif 32 <= key < 127:
-            if len(buf) < w - 10:
+            if len(buf) < max(0, w - 10):
                 buf += chr(key)
         stdscr.move(3, 6)
         stdscr.clrtoeol()
-        stdscr.addnstr(3, 6, buf, w - 8)
+        stdscr.addnstr(3, 6, buf, max(1, w - 8))
         stdscr.refresh()
 
     curses.noecho()
     safe_curs_set(0)
     return result
 
-def build_image(stdscr, ucs_dir, ucshell_dir, moonshine_dir):
-    """Run the UCS image build; show its output. Returns a status string."""
-    # Remove any stale image so mkimage re-runs and prints the partition table.
-    image_path = os.path.join(ucs_dir, "build", "ucs.img")
-    if os.path.exists(image_path):
-        os.remove(image_path)
 
-    if not ucs_dir or not moonshine_dir:
-        return "error: missing folder paths"
-    cmd = ["make", "-C", ucs_dir, "image", f"MOONSHINE_DIR={moonshine_dir}"]
+def build_image(stdscr, modules, paths, builds_dir):
+    """Run the UCS image build; show its output. Returns a status string."""
+    missing = missing_required_modules(modules, paths)
+    if missing:
+        names = ", ".join(module.name for module in missing)
+        return f"error: missing required module folder(s): {names}"
+
+    active = active_module_paths(modules, paths)
+    try:
+        cmd = build_command(modules, active, builds_dir)
+    except ModuleError as exc:
+        return f"error: {exc}"
+
+    primary = primary_module(modules)
+    builds_abs = os.path.abspath(os.path.expanduser(builds_dir))
+    image_path = os.path.join(builds_abs, primary.image_name or "ucs.img")
+    if os.path.exists(image_path):
+        try:
+            os.remove(image_path)
+        except OSError as exc:
+            return f"error: cannot remove stale image: {exc}"
 
     stdscr.erase()
-    stdscr.addnstr(0, 0, "Building UCS disk image...",
-                   stdscr.getmaxyx()[1] - 1, curses.A_BOLD)
-    stdscr.addnstr(1, 0, " ".join(cmd), stdscr.getmaxyx()[1] - 1, curses.A_DIM)
+    h, w = get_term_size()
+    width = max(1, w - 1)
+    stdscr.addnstr(0, 0, "Building UCS disk image...", width, curses.A_BOLD)
+    stdscr.addnstr(1, 0, shlex.join(cmd), width, curses.A_DIM)
     stdscr.refresh()
 
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True,
-                               timeout=600)
+                              timeout=600)
     except FileNotFoundError:
         return "error: 'make' not found"
     except subprocess.TimeoutExpired:
         return "error: build timed out"
-    except OSError as e:
-        return f"error: subprocess failed: {e}"
+    except OSError as exc:
+        return f"error: subprocess failed: {exc}"
 
     out = (proc.stdout or "") + (proc.stderr or "")
-    h, w = get_term_size()
     stdscr.erase()
-    stdscr.addnstr(0, 0, "Build output (q to return):", w - 1, curses.A_BOLD)
-
-    lines = out.splitlines()
-    visible = lines[-(h - 3):] if len(lines) > h - 3 else lines
+    stdscr.addnstr(0, 0, "Build output (q to return):", width, curses.A_BOLD)
+    lines = out.splitlines() or ["(no output)"]
+    visible = lines[-(max(1, h - 3)):]
     for i, line in enumerate(visible):
         if i + 2 < h:
-            stdscr.addnstr(2 + i, 0, line, w - 1)
+            stdscr.addnstr(2 + i, 0, line, width)
 
     stdscr.refresh()
     while True:
@@ -141,77 +238,195 @@ def build_image(stdscr, ucs_dir, ucshell_dir, moonshine_dir):
             break
 
     if proc.returncode == 0:
-        return "build: OK"
+        return f"build: OK ({os.path.join(builds_abs, primary.image_name or 'ucs.img')})"
     return f"build: FAILED (exit {proc.returncode})"
+
 
 def handle_resize(sig, frame):
     """Handle terminal resize signal."""
-    # Just redraw the menu - curses will automatically update the size
+    # Just redraw the menu - curses will automatically update the size.
     pass
 
-def main(stdscr):
+
+def _pre_parse_module_dirs(argv):
+    parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    parser.add_argument("--modules-dir", action="append", default=[])
+    pre_args, _ = parser.parse_known_args(argv)
+    return [Path(path) for path in pre_args.modules_dir]
+
+
+def build_parser(modules):
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument("ucs_dir_pos", nargs="?",
+                        help="primary UCS-kernel repository folder")
+    parser.add_argument("ucshell_dir_pos", nargs="?",
+                        help="UCShell repository folder")
+    parser.add_argument("moonshine_dir_pos", nargs="?",
+                        help="moonshine repository folder")
+    parser.add_argument("--modules-dir", action="append", default=[],
+                        metavar="DIR",
+                        help="load extra module manifests from DIR (repeatable)")
+    parser.add_argument("--module", action="append", default=[],
+                        metavar="ID=PATH",
+                        help="set a module repository path (repeatable)")
+    parser.add_argument("--builds-dir",
+                        help="folder for output disk images "
+                             "(default: sibling Builds/)")
+    parser.add_argument("--list-modules", action="store_true",
+                        help="print loaded modules and resolved paths, then exit")
+    parser.add_argument("--print-command", action="store_true",
+                        help="print the make build command, then exit")
+
+    for module in modules:
+        flags = [f"--{module.id}-dir"]
+        flags.extend(f"--{alias}-dir" for alias in module.aliases)
+        parser.add_argument(
+            *flags,
+            dest=module.cli_dest,
+            metavar="DIR",
+            help=f"{module.name} repository folder",
+        )
+    return parser
+
+
+def parse_args(argv=None):
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    extra_dirs = _pre_parse_module_dirs(raw_argv)
+    try:
+        modules = load_modules(extra_dirs)
+    except ModuleError as exc:
+        raise SystemExit(f"mkimage_tui: {exc}")
+
+    parser = build_parser(modules)
+    args = parser.parse_args(raw_argv)
+
+    known_ids = {module.id for module in modules}
+    overrides = {}
+    for spec in args.module:
+        if "=" not in spec:
+            parser.error("--module expects ID=PATH")
+        module_id, module_path = spec.split("=", 1)
+        module_id = module_id.strip()
+        if module_id not in known_ids:
+            parser.error(f"unknown module id: {module_id!r}")
+        if not module_path.strip():
+            parser.error("--module path must not be empty")
+        overrides[module_id] = module_path.strip()
+
+    for module in modules:
+        value = getattr(args, module.cli_dest, None)
+        if value is not None:
+            overrides[module.id] = value
+
+    primary = primary_module(modules)
+    if args.ucs_dir_pos:
+        overrides[primary.id] = args.ucs_dir_pos
+    if args.ucshell_dir_pos and "ucshell" in known_ids:
+        overrides["ucshell"] = args.ucshell_dir_pos
+    if args.moonshine_dir_pos and "moonshine" in known_ids:
+        overrides["moonshine"] = args.moonshine_dir_pos
+
+    paths = resolve_module_paths(modules, overrides)
+    builds_dir = args.builds_dir or DEFAULT_BUILDS_DIR
+    return args, modules, paths, os.path.abspath(
+        os.path.expanduser(builds_dir)
+    )
+
+
+def print_modules(modules, paths):
+    for module in modules:
+        role = "primary" if module.primary else (
+            "required" if module.required else "optional"
+        )
+        details = f" env={module.env}"
+        if module.make_var:
+            details += f" make={module.make_var}"
+        module_path = paths.get(module.id, "")
+        state = "" if os.path.isdir(module_path) else " (missing)"
+        print(f"{module.name} [{role}]{details}: {module_path}{state}")
+        if module.description:
+            print(f"  {module.description}")
+
+
+def tui_main(stdscr, modules, paths, builds_dir):
     safe_curs_set(0)
     stdscr.keypad(True)
-    
-    # Set up signal handler for terminal resize
     signal.signal(signal.SIGWINCH, handle_resize)
-    
-    ucs_dir = sys.argv[1] if len(sys.argv) > 1 else DEFAULT_UCS_DIR
-    ucshell_dir = (sys.argv[2] if len(sys.argv) > 2
-                   else DEFAULT_UCSHELL_DIR)
-    moonshine_dir = (sys.argv[3] if len(sys.argv) > 3
-                     else DEFAULT_MOONSHINE_DIR)
-    sel = MENU_BUILD
-    status = ""
+
+    modules_by_id = {module.id: module for module in modules}
+    status = f"{len(modules)} module(s) loaded"
+    sel = 0
 
     while True:
-        draw_menu(stdscr, sel, ucs_dir, ucshell_dir, moonshine_dir, status)
+        entries = menu_entries(modules, paths, builds_dir)
+        sel %= len(entries)
+        draw_menu(stdscr, entries, sel, status)
         key = stdscr.getch()
+
         if key in (ord('q'), ord('Q')):
             break
-        elif key == curses.KEY_UP or key == ord('k'):
-            sel = (sel - 1) % MENU_COUNT
-        elif key == curses.KEY_DOWN or key == ord('j'):
-            sel = (sel + 1) % MENU_COUNT
-        elif key in (curses.KEY_ENTER, 10, 13):
-            if sel == MENU_BUILD:
-                status = build_image(stdscr, ucs_dir, ucshell_dir,
-                                     moonshine_dir)
-            elif sel == MENU_UCS_DIR:
-                new = edit_path(stdscr, "UCS project folder", ucs_dir)
+
+        if key == curses.KEY_UP or key == ord('k'):
+            sel = (sel - 1) % len(entries)
+            continue
+        if key == curses.KEY_DOWN or key == ord('j'):
+            sel = (sel + 1) % len(entries)
+            continue
+
+        if key in (curses.KEY_ENTER, 10, 13) or key in (ord('e'), ord('E')):
+            entry = entries[sel]
+            if entry.kind == "build":
+                if key in (curses.KEY_ENTER, 10, 13):
+                    status = build_image(stdscr, modules, paths, builds_dir)
+            elif entry.kind == "module":
+                module = modules_by_id[entry.key]
+                new = edit_path(stdscr,
+                                f"{module.name} repository folder",
+                                paths.get(module.id, ""))
                 if new is not None:
-                    ucs_dir = new
-                status = ""
-            elif sel == MENU_UCSHELL_DIR:
-                new = edit_path(stdscr, "UCShell repo folder", ucshell_dir)
+                    paths[module.id] = new
+                    status = f"updated {module.name} folder"
+                else:
+                    status = ""
+            elif entry.kind == "builds":
+                new = edit_path(stdscr, "Builds output folder", builds_dir)
                 if new is not None:
-                    ucshell_dir = new
-                status = ""
-            elif sel == MENU_MOONSHINE_DIR:
-                new = edit_path(stdscr, "Moonshine checkout folder",
-                                moonshine_dir)
-                if new is not None:
-                    moonshine_dir = new
-                status = ""
-            elif sel == MENU_QUIT:
+                    builds_dir = new
+                    status = "updated Builds folder"
+                else:
+                    status = ""
+            elif entry.kind == "quit":
                 break
-        elif key in (ord('e'), ord('E')):
-            if sel == MENU_UCS_DIR:
-                new = edit_path(stdscr, "UCS project folder", ucs_dir)
-                if new is not None:
-                    ucs_dir = new
-                status = ""
-            elif sel == MENU_UCSHELL_DIR:
-                new = edit_path(stdscr, "UCShell repo folder", ucshell_dir)
-                if new is not None:
-                    ucshell_dir = new
-                status = ""
-            elif sel == MENU_MOONSHINE_DIR:
-                new = edit_path(stdscr, "Moonshine checkout folder",
-                                moonshine_dir)
-                if new is not None:
-                    moonshine_dir = new
-                status = ""
+
+
+def cli(argv=None):
+    args, modules, paths, builds_dir = parse_args(argv)
+
+    if args.list_modules:
+        print_modules(modules, paths)
+    if args.print_command:
+        missing = missing_required_modules(modules, paths)
+        if missing:
+            names = ", ".join(module.name for module in missing)
+            print(f"mkimage_tui: missing required module(s): {names}",
+                  file=sys.stderr)
+            return 1
+        active = active_module_paths(modules, paths)
+        try:
+            command = build_command(modules, active, builds_dir)
+        except ModuleError as exc:
+            print(f"mkimage_tui: {exc}", file=sys.stderr)
+            return 1
+        print(shlex.join(command))
+    if args.list_modules or args.print_command:
+        return 0
+
+    curses.wrapper(tui_main, modules, paths, builds_dir)
+    return 0
+
 
 if __name__ == "__main__":
-    curses.wrapper(main)
+    raise SystemExit(cli())
