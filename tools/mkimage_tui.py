@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """UCS disk image builder TUI.
 
-A small curses front-end that lets you pick the UCS project folder and the
-Moonshine checkout folder, then runs the image build there and shows the
-result inline.  Arrow keys move, Enter selects, 'e' edits a path,
-'q' quits.
+A small curses front-end that lets you pick the UCS project folder, the
+UCShell repo folder, and the Moonshine checkout folder, then runs the
+image build there and shows the result inline.  Arrow keys move, Enter
+selects, 'e' edits a path, 'q' quits.
 
-Usage:  python3 mkimage_tui.py [ucs_dir] [moonshine_dir]
+Usage:  python3 mkimage_tui.py [ucs_dir] [ucshell_dir] [moonshine_dir]
 """
 
 import curses
@@ -14,13 +14,15 @@ import subprocess
 import sys
 
 DEFAULT_UCS_DIR = "/home/ecjonas/Projects/UCS/UCS"
+DEFAULT_UCSHELL_DIR = "/home/ecjonas/Projects/UCS/UCShell"
 DEFAULT_MOONSHINE_DIR = "/home/ecjonas/Projects/UCS/moonshine"
 
 MENU_BUILD = 0
 MENU_UCS_DIR = 1
-MENU_MOONSHINE_DIR = 2
-MENU_QUIT = 3
-MENU_COUNT = 4
+MENU_UCSHELL_DIR = 2
+MENU_MOONSHINE_DIR = 3
+MENU_QUIT = 4
+MENU_COUNT = 5
 
 
 def safe_curs_set(visibility):
@@ -31,15 +33,17 @@ def safe_curs_set(visibility):
         pass
 
 
-def draw_menu(stdscr, sel, ucs_dir, moonshine_dir, status):
+def draw_menu(stdscr, sel, ucs_dir, ucshell_dir, moonshine_dir, status):
     stdscr.erase()
     h, w = stdscr.getmaxyx()
     stdscr.addnstr(0, 0, "UCS Disk Image Builder", w - 1, curses.A_BOLD)
-    stdscr.addnstr(1, 0, "up/down: move   enter: select   e: edit   q: quit", w - 1)
+    stdscr.addnstr(1, 0, "up/down: move   enter: select   e: edit   q: quit",
+                   w - 1)
 
     labels = [
         "Build UCS disk image",
-        f"UCS folder:       {ucs_dir}",
+        f"UCS project folder: {ucs_dir}",
+        f"UCShell folder:     {ucshell_dir}",
         f"Moonshine folder: {moonshine_dir}",
         "Quit",
     ]
@@ -58,12 +62,12 @@ def edit_path(stdscr, title, current):
     stdscr.erase()
     h, w = stdscr.getmaxyx()
     stdscr.addnstr(0, 0, title, w - 1, curses.A_BOLD)
-    stdscr.addnstr(1, 0, "(enter to accept, esc to cancel)", w - 1, curses.A_DIM)
+    stdscr.addnstr(1, 0, "(enter to accept, esc to cancel)", w - 1,
+                   curses.A_DIM)
     stdscr.addnstr(3, 0, "path: ", w - 1)
     stdscr.clrtoeol()
 
     buf = current
-    # Pre-fill with the current value and place the cursor at the end.
     stdscr.addnstr(3, 6, buf, w - 8)
     stdscr.refresh()
 
@@ -90,20 +94,21 @@ def edit_path(stdscr, title, current):
     return result
 
 
-def build_image(stdscr, ucs_dir, moonshine_dir):
+def build_image(stdscr, ucs_dir, ucshell_dir, moonshine_dir):
     """Run the UCS image build; show its output. Returns a status string."""
     if not ucs_dir or not moonshine_dir:
         return "error: missing folder paths"
     cmd = ["make", "-C", ucs_dir, "image", f"MOONSHINE_DIR={moonshine_dir}"]
 
     stdscr.erase()
-    stdscr.addnstr(0, 0, "Building UCS disk image...", stdscr.getmaxyx()[1] - 1,
-                   curses.A_BOLD)
+    stdscr.addnstr(0, 0, "Building UCS disk image...",
+                   stdscr.getmaxyx()[1] - 1, curses.A_BOLD)
     stdscr.addnstr(1, 0, " ".join(cmd), stdscr.getmaxyx()[1] - 1, curses.A_DIM)
     stdscr.refresh()
 
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+        proc = subprocess.run(cmd, capture_output=True, text=True,
+                               timeout=600)
     except FileNotFoundError:
         return "error: 'make' not found"
     except subprocess.TimeoutExpired:
@@ -115,7 +120,6 @@ def build_image(stdscr, ucs_dir, moonshine_dir):
     stdscr.addnstr(0, 0, "Build output (q to return):", w - 1, curses.A_BOLD)
 
     lines = out.splitlines()
-    # Show the last screenful of lines.
     visible = lines[-(h - 3):] if len(lines) > h - 3 else lines
     for i, line in enumerate(visible):
         if i + 2 < h:
@@ -136,12 +140,15 @@ def main(stdscr):
     stdscr.keypad(True)
 
     ucs_dir = sys.argv[1] if len(sys.argv) > 1 else DEFAULT_UCS_DIR
-    moonshine_dir = sys.argv[2] if len(sys.argv) > 2 else DEFAULT_MOONSHINE_DIR
+    ucshell_dir = (sys.argv[2] if len(sys.argv) > 2
+                   else DEFAULT_UCSHELL_DIR)
+    moonshine_dir = (sys.argv[3] if len(sys.argv) > 3
+                     else DEFAULT_MOONSHINE_DIR)
     sel = MENU_BUILD
     status = ""
 
     while True:
-        draw_menu(stdscr, sel, ucs_dir, moonshine_dir, status)
+        draw_menu(stdscr, sel, ucs_dir, ucshell_dir, moonshine_dir, status)
         key = stdscr.getch()
         if key in (ord('q'), ord('Q')):
             break
@@ -151,14 +158,21 @@ def main(stdscr):
             sel = (sel + 1) % MENU_COUNT
         elif key in (curses.KEY_ENTER, 10, 13):
             if sel == MENU_BUILD:
-                status = build_image(stdscr, ucs_dir, moonshine_dir)
+                status = build_image(stdscr, ucs_dir, ucshell_dir,
+                                     moonshine_dir)
             elif sel == MENU_UCS_DIR:
                 new = edit_path(stdscr, "UCS project folder", ucs_dir)
                 if new is not None:
                     ucs_dir = new
                 status = ""
+            elif sel == MENU_UCSHELL_DIR:
+                new = edit_path(stdscr, "UCShell repo folder", ucshell_dir)
+                if new is not None:
+                    ucshell_dir = new
+                status = ""
             elif sel == MENU_MOONSHINE_DIR:
-                new = edit_path(stdscr, "Moonshine checkout folder", moonshine_dir)
+                new = edit_path(stdscr, "Moonshine checkout folder",
+                                moonshine_dir)
                 if new is not None:
                     moonshine_dir = new
                 status = ""
@@ -170,8 +184,14 @@ def main(stdscr):
                 if new is not None:
                     ucs_dir = new
                 status = ""
+            elif sel == MENU_UCSHELL_DIR:
+                new = edit_path(stdscr, "UCShell repo folder", ucshell_dir)
+                if new is not None:
+                    ucshell_dir = new
+                status = ""
             elif sel == MENU_MOONSHINE_DIR:
-                new = edit_path(stdscr, "Moonshine checkout folder", moonshine_dir)
+                new = edit_path(stdscr, "Moonshine checkout folder",
+                                moonshine_dir)
                 if new is not None:
                     moonshine_dir = new
                 status = ""
