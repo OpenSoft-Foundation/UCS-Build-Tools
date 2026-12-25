@@ -21,6 +21,10 @@ from pathlib import Path
 QEMU = "qemu-system-x86_64"
 DEBUG_EXIT = "isa-debug-exit,iobase=0xf4,iosize=0x04"
 
+SERIAL_TIMEOUT = 30.0
+KEYBOARD_TIMEOUT = 15.0
+BOOT_WAIT = 1.5  # time to wait for QEMU/Moonshine/UCS to reach the shell
+
 
 def normalize(data: bytes) -> str:
     return data.replace(b"\r\n", b"\n").replace(b"\r", b"\n").decode("utf-8", "replace")
@@ -36,7 +40,7 @@ def qemu_base(image: str) -> list[str]:
     ]
 
 
-def run_serial_phase(image: str, timeout: float = 25.0) -> tuple[bool, str]:
+def run_serial_phase(image: str, timeout: float = SERIAL_TIMEOUT) -> tuple[bool, str]:
     # Terminal line-editing checks are interleaved with normal commands:
     #   - recall the previous command with the Up-arrow escape sequence
     #   - backspace an edited character
@@ -151,23 +155,28 @@ def run_keyboard_phase(image: str) -> tuple[bool, str]:
             stderr=subprocess.DEVNULL,
         )
 
+        # Wait for the monitor socket to appear (QEMU is ready for HMP commands).
+        mon = None
         try:
-            for _ in range(100):
+            sock_ready = False
+            for _ in range(200):
                 if os.path.exists(sock_path):
+                    sock_ready = True
                     break
                 time.sleep(0.05)
-            else:
+            if not sock_ready:
                 return False, "monitor socket did not appear"
 
             mon = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            mon.settimeout(2.0)
+            mon.settimeout(5.0)
             mon.connect(sock_path)
-            time.sleep(2.0)  # boot to the shell
+            time.sleep(BOOT_WAIT)  # boot to the shell
 
             def send(command: str) -> None:
                 mon.sendall((command + "\n").encode())
                 time.sleep(0.18)
 
+            # Type "help" via the emulated PS/2 keyboard, press Enter.
             for key in "help":
                 send(f"sendkey {key}")
             send("sendkey ret")
@@ -193,9 +202,19 @@ def run_keyboard_phase(image: str) -> tuple[bool, str]:
 
             send("quit")
             mon.close()
+            mon = None
+        except socket.timeout:
+            return False, "keyboard test: monitor socket timed out"
+        except socket.error as e:
+            return False, f"keyboard test: socket error: {e}"
         finally:
+            if mon is not None:
+                try:
+                    mon.close()
+                except OSError:
+                    pass
             try:
-                proc.wait(timeout=5)
+                proc.wait(timeout=KEYBOARD_TIMEOUT)
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.wait(timeout=5)

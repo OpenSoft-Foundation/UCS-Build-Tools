@@ -120,6 +120,8 @@ def build_image(stdscr, ucs_dir, ucshell_dir, moonshine_dir):
         return "error: 'make' not found"
     except subprocess.TimeoutExpired:
         return "error: build timed out"
+    except OSError as e:
+        return f"error: subprocess failed: {e}"
 
     out = (proc.stdout or "") + (proc.stderr or "")
     h, w = get_term_size()

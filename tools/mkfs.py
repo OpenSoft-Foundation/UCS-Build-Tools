@@ -6,6 +6,7 @@ Usage: mkfs.py  [entry ...]
 Each argument is like "kernel/d" (directory) or "README.md/f" (file).
 The table is written into the first sector of the system partition
 (the first non-kernel MBR partition).
+
 """
 import struct
 import sys
@@ -20,8 +21,13 @@ def main() -> int:
     image_path = sys.argv[1]
     entries = sys.argv[2:]
 
-    with open(image_path, "rb") as f:
-        data = bytearray(f.read())
+    try:
+        with open(image_path, "rb") as f:
+            data = bytearray(f.read())
+    except FileNotFoundError:
+        sys.exit(f"error: image file not found: {image_path}")
+    except OSError as e:
+        sys.exit(f"error: cannot read image file: {e}")
 
     start_lba = None
     for i in range(4):
@@ -36,23 +42,24 @@ def main() -> int:
             break
 
     if start_lba is None:
-        print("mkfs: no system partition found", file=sys.stderr)
-        return 1
+        sys.exit("mkfs: no system partition found")
 
     sector_off = start_lba * 512
     lines = []
     for e in entries:
         parts = e.split("/")
-        name = parts[0]
+        name = parts[0].rstrip("/")
         ftype = "d" if name.endswith("/") else "f"
-        name = name.rstrip("/")
         lines.append(f"{name} {ftype}")
     block = ("\n".join(lines) + "\n").encode()
     block = block[:512].ljust(512, b"\x00")
     data[sector_off:sector_off + 512] = block
 
-    with open(image_path, "wb") as f:
-        f.write(data)
+    try:
+        with open(image_path, "wb") as f:
+            f.write(data)
+    except OSError as e:
+        sys.exit(f"error: cannot write to image file: {e}")
 
     print(f"mkfs: wrote {len(lines)} entries to system partition at LBA {start_lba}")
     return 0

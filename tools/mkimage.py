@@ -10,17 +10,12 @@ Flat layout (default):
 Partitioned layout (--partition), for HDD-style installs with
 boot/kernel/system/user separation:
     LBA 0        stage 1 with a classic MBR partition table at bytes 446..509
-                   P1: kernel partition (active), starts at LBA 33
-                   P2: system data partition
-                   P3: user data partition
+                    P1: kernel partition (active), starts at LBA 33
+                    P2: system data partition
+                    P3: user data partition
     LBA 1..31    stage 2 (unchanged - still raw sectors, outside any partition)
     LBA 32       image header, with partition flags and role indices
     LBA 33...    kernel binary (start of the kernel partition)
-
-The kernel still loads from the absolute LBA recorded in the header, so the
-boot path is identical in both modes. With --partition, stage 2 additionally
-parses the MBR and passes the partition table to the kernel through bootinfo
-(header flags +40, role indices +44/+48/+52, mirrored entries at +3136).
 
 The protocol is documented in docs/PROTOCOL.md and
 include/moonshine/bootinfo.h.
@@ -58,10 +53,8 @@ PART_KERNEL = 0x02
 PART_SYSTEM = 0x04
 PART_USER = 0x08
 
-
 def align_up(value: int, alignment: int) -> int:
     return (value + alignment - 1) // alignment * alignment
-
 
 def mbr_partition_entry(active: bool, part_type: int, start_lba: int,
                         num_sectors: int) -> bytes:
@@ -77,7 +70,6 @@ def mbr_partition_entry(active: bool, part_type: int, start_lba: int,
         start_lba,
         num_sectors,
     )
-
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
@@ -103,12 +95,18 @@ def main() -> int:
                         help="system data partition size in bytes (default: 16 MiB)")
     parser.add_argument("--user-size", type=lambda s: int(s, 0), default=16 * 1024 * 1024,
                         help="user data partition size in bytes (default: 16 MiB)")
+
     args = parser.parse_args()
 
-    stage1 = Path(args.stage1).read_bytes()
-    stage2 = Path(args.stage2).read_bytes()
-    kernel = Path(args.kernel).read_bytes()
+    # Load inputs with error handling
+    try:
+        stage1 = Path(args.stage1).read_bytes()
+        stage2 = Path(args.stage2).read_bytes()
+        kernel = Path(args.kernel).read_bytes()
+    except Exception as e:
+        sys.exit(f"Error reading input files: {e}")
 
+    # Input validation
     if len(stage1) != SECTOR:
         sys.exit(f"stage1 must be exactly {SECTOR} bytes (got {len(stage1)})")
     if stage1[-2:] != MBR_SIGNATURE:
@@ -179,6 +177,8 @@ def main() -> int:
     # --- Stage 1 / MBR -----------------------------------------------------
     mbr = bytearray(stage1)
     if args.partition:
+        # Kernel partition begins at the kernel's LBA; stage 2 occupies
+        # LBA 1..31 and the header sits at LBA 32, all before it.
         table_area = bytes(mbr[MBR_PART_TABLE_OFF:MBR_PART_TABLE_OFF + 64])
         if table_area.strip(b"\x00"):
             sys.exit("stage1 code overlaps the MBR partition table area (bytes 446..509)")
@@ -193,7 +193,7 @@ def main() -> int:
                     num_sectors=part_sectors[slot],
                 )
             mbr[MBR_PART_TABLE_OFF + 16 * slot:
-                MBR_PART_TABLE_OFF + 16 * slot + 16] = entry_bytes
+                 MBR_PART_TABLE_OFF + 16 * slot + 16] = entry_bytes
 
     # --- Assemble the image --------------------------------------------------
     image = bytearray()
@@ -208,10 +208,15 @@ def main() -> int:
     if len(image) < target_size:
         image += b"\x00" * (target_size - len(image))
 
-    out = Path(args.output)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_bytes(image)
+    # Write output with error handling
+    try:
+        out = Path(args.output)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(image)
+    except Exception as e:
+        sys.exit(f"Error writing output file: {e}")
 
+    # Print summary
     print(f"image:    {out} ({len(image)} bytes)")
     print(f"stage1:   512 bytes @ LBA 0")
     print(f"stage2:   {len(stage2)} bytes @ LBA {STAGE2_LBA} (max {STAGE2_SECTORS * SECTOR})")
@@ -224,13 +229,13 @@ def main() -> int:
         for slot in range(MBR_MAX_PARTITIONS):
             if part_start[slot]:
                 print(f"  slot {slot + 1} ({names[slot]:>7}): "
-                      f"start LBA {part_start[slot]}, "
-                      f"{part_sectors[slot]} sectors "
-                      f"({part_sectors[slot] * SECTOR // 1024} KiB)")
+                  f"start LBA {part_start[slot]}, "
+                  f"{part_sectors[slot]} sectors "
+                  f"({part_sectors[slot] * SECTOR // 1024} KiB)")
             else:
                 print(f"  slot {slot + 1} (  empty)")
-    return 0
 
+    return 0
 
 if __name__ == "__main__":
     raise SystemExit(main())
