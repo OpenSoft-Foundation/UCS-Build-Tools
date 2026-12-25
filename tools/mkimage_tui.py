@@ -5,14 +5,13 @@ A small curses front-end that lets you pick the UCS project folder, the
 UCShell repo folder, and the Moonshine checkout folder, then runs the
 image build there and shows the result inline.  Arrow keys move, Enter
 selects, 'e' edits a path, 'q' quits.
-
-Usage:  python3 mkimage_tui.py [ucs_dir] [ucshell_dir] [moonshine_dir]
 """
 
 import curses
 import os
 import subprocess
 import sys
+import signal
 
 DEFAULT_UCS_DIR = "/home/ecjonas/Projects/UCS/UCS"
 DEFAULT_UCSHELL_DIR = "/home/ecjonas/Projects/UCS/UCShell"
@@ -25,7 +24,6 @@ MENU_MOONSHINE_DIR = 3
 MENU_QUIT = 4
 MENU_COUNT = 5
 
-
 def safe_curs_set(visibility):
     """Some terminals don't support cursor visibility; ignore that."""
     try:
@@ -33,13 +31,19 @@ def safe_curs_set(visibility):
     except curses.error:
         pass
 
+def get_term_size():
+    """Get current terminal size."""
+    try:
+        return curses.LINES, curses.COLS
+    except curses.error:
+        return 24, 80  # fallback size
 
 def draw_menu(stdscr, sel, ucs_dir, ucshell_dir, moonshine_dir, status):
     stdscr.erase()
-    h, w = stdscr.getmaxyx()
+    h, w = get_term_size()
     stdscr.addnstr(0, 0, "UCS Disk Image Builder", w - 1, curses.A_BOLD)
     stdscr.addnstr(1, 0, "up/down: move   enter: select   e: edit   q: quit",
-                   w - 1)
+                   w - 1, curses.A_DIM)
 
     labels = [
         "Build UCS disk image",
@@ -55,17 +59,15 @@ def draw_menu(stdscr, sel, ucs_dir, ucshell_dir, moonshine_dir, status):
 
     stdscr.addnstr(3 + MENU_COUNT + 1, 0, status, w - 1, curses.A_DIM)
 
-
 def edit_path(stdscr, title, current):
     """Simple one-line path editor. Returns the new string or None on Esc."""
     curses.echo()
     safe_curs_set(1)
     stdscr.erase()
-    h, w = stdscr.getmaxyx()
+    h, w = get_term_size()
     stdscr.addnstr(0, 0, title, w - 1, curses.A_BOLD)
-    stdscr.addnstr(1, 0, "(enter to accept, esc to cancel)", w - 1,
-                   curses.A_DIM)
-    stdscr.addnstr(3, 0, "path: ", w - 1)
+    stdscr.addnstr(1, 0, "(enter to accept, esc to cancel)", w - 1, curses.A_DIM)
+    stdscr.addnstr(3, 0, "path: ", w - 1, curses.A_BOLD)
     stdscr.clrtoeol()
 
     buf = current
@@ -94,7 +96,6 @@ def edit_path(stdscr, title, current):
     safe_curs_set(0)
     return result
 
-
 def build_image(stdscr, ucs_dir, ucshell_dir, moonshine_dir):
     """Run the UCS image build; show its output. Returns a status string."""
     # Remove any stale image so mkimage re-runs and prints the partition table.
@@ -121,7 +122,7 @@ def build_image(stdscr, ucs_dir, ucshell_dir, moonshine_dir):
         return "error: build timed out"
 
     out = (proc.stdout or "") + (proc.stderr or "")
-    h, w = stdscr.getmaxyx()
+    h, w = get_term_size()
     stdscr.erase()
     stdscr.addnstr(0, 0, "Build output (q to return):", w - 1, curses.A_BOLD)
 
@@ -130,6 +131,7 @@ def build_image(stdscr, ucs_dir, ucshell_dir, moonshine_dir):
     for i, line in enumerate(visible):
         if i + 2 < h:
             stdscr.addnstr(2 + i, 0, line, w - 1)
+
     stdscr.refresh()
     while True:
         key = stdscr.getch()
@@ -140,11 +142,18 @@ def build_image(stdscr, ucs_dir, ucshell_dir, moonshine_dir):
         return "build: OK"
     return f"build: FAILED (exit {proc.returncode})"
 
+def handle_resize(sig, frame):
+    """Handle terminal resize signal."""
+    # Just redraw the menu - curses will automatically update the size
+    pass
 
 def main(stdscr):
     safe_curs_set(0)
     stdscr.keypad(True)
-
+    
+    # Set up signal handler for terminal resize
+    signal.signal(signal.SIGWINCH, handle_resize)
+    
     ucs_dir = sys.argv[1] if len(sys.argv) > 1 else DEFAULT_UCS_DIR
     ucshell_dir = (sys.argv[2] if len(sys.argv) > 2
                    else DEFAULT_UCSHELL_DIR)
@@ -201,7 +210,6 @@ def main(stdscr):
                 if new is not None:
                     moonshine_dir = new
                 status = ""
-
 
 if __name__ == "__main__":
     curses.wrapper(main)
