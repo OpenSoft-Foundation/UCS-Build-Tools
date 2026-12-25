@@ -10,6 +10,7 @@ Usage:  python3 mkimage_tui.py [ucs_dir] [ucshell_dir] [moonshine_dir]
 """
 
 import curses
+import os
 import subprocess
 import sys
 
@@ -96,6 +97,11 @@ def edit_path(stdscr, title, current):
 
 def build_image(stdscr, ucs_dir, ucshell_dir, moonshine_dir):
     """Run the UCS image build; show its output. Returns a status string."""
+    # Remove any stale image so mkimage re-runs and prints the partition table.
+    image_path = os.path.join(ucs_dir, "build", "ucs.img")
+    if os.path.exists(image_path):
+        os.remove(image_path)
+
     if not ucs_dir or not moonshine_dir:
         return "error: missing folder paths"
     cmd = ["make", "-C", ucs_dir, "image", f"MOONSHINE_DIR={moonshine_dir}"]
