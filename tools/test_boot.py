@@ -38,6 +38,9 @@ def qemu_base(image: str, qemu: str = QEMU) -> list[str]:
         "-m", "128M",
         "-no-reboot",
         "-display", "none",
+        # virtio-net NIC so the ifconfig/ping network commands can be exercised.
+        "-device", "virtio-net-pci,netdev=n0",
+        "-netdev", "user,id=n0",
     ]
 
 
@@ -73,6 +76,13 @@ def run_serial_phase(image: str, timeout: float = SERIAL_TIMEOUT,
         (b"history\n", prompt),
         (b"clear\n", b"\x1b[2J\x1b[Hucs> "),  # ANSI erase + home
         (b"echo after-clear\n", prompt),
+        (b"stty size\n", prompt),             # terminal size: rows columns
+        (b"echo $COLUMNS\n", prompt),         # $COLUMNS from active screen width
+        (b"echo $LINES\n", prompt),           # $LINES from active screen height
+        (b"dev\n", prompt),                   # list registered device drivers
+        (b"dev write com1 hello-dev\n", prompt),  # write to serial driver
+        (b"ls /dev\n", prompt),               # list /dev device nodes
+        (b"ifconfig\n", prompt),              # show network interface config
         (b"ls /\n", prompt),
         (b"ls /bin\n", prompt),
         (b"hello\n", prompt),
@@ -202,6 +212,19 @@ def run_serial_phase(image: str, timeout: float = SERIAL_TIMEOUT,
         "echo terminal-ok",
         "\x1b[2J\x1b[H",
         "after-clear",
+        "48 128",
+        "\n128\n",
+        "\n48\n",
+        "Registered drivers",
+        "com1",
+        "hello-dev",
+        "/dev:",
+        "  com1",
+        "dev: wrote",
+        "eth0:",
+        "HWaddr",
+        "inet addr:",
+        "gateway:",
         "d bin\n",
         "f bash\n",
         "f hello\n",
